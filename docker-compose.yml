@@ -1,90 +1,80 @@
-version: '3.8'
-
 services:
   postgres:
     image: postgres:15
     container_name: automl-postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-automl_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-automl_pass}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-automl_db}
-    ports:
-      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    networks:
-      - automl-network
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-automl_user} -d ${POSTGRES_DB:-automl_db}"]
       interval: 10s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
+    networks:
+      - automl-network
 
   mlflow:
     build:
       context: .
       dockerfile: Dockerfile.mlflow
     container_name: mlflow-server
-    ports:
-      - "5000:5000"
-    environment:
-      - BACKEND_STORE_URI=postgresql://${POSTGRES_USER:-automl_user}:${POSTGRES_PASSWORD:-automl_pass}@postgres:5432/${POSTGRES_DB:-automl_db}
-      - ARTIFACT_ROOT=/mlflow/artifacts
-    volumes:
-      - mlflow_data:/mlflow
-    networks:
-      - automl-network
-    depends_on:
-      postgres:
-        condition: service_healthy
     command: >
       mlflow server
-      --backend-store-uri postgresql://${POSTGRES_USER:-automl_user}:${POSTGRES_PASSWORD:-automl_pass}@postgres:5432/${POSTGRES_DB:-automl_db}
+      --backend-store-uri postgresql://${POSTGRES_USER:-automl_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-automl_db}
       --default-artifact-root /mlflow/artifacts
       --host 0.0.0.0
       --port 5000
+    volumes:
+      - mlflow_data:/mlflow
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - automl-network
 
   automl-api:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: automl-api
-    ports:
-      - "8000:8000"
-    volumes:
-      - .:/app
-      - ./data:/app/data
-      - mlflow_data:/mlflow
-      - ./logs:/app/logs
     environment:
-      - DATABASE_URL=postgresql://${POSTGRES_USER:-automl_user}:${POSTGRES_PASSWORD:-automl_pass}@postgres:5432/${POSTGRES_DB:-automl_db}
-      - MLFLOW_TRACKING_URI=http://mlflow:5000
-      - GROQ_API_KEY=${GROQ_API_KEY}
-      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-your-secret-key-change-in-production}
-      - GIT_PYTHON_REFRESH=quiet
+      DATABASE_URL: postgresql://${POSTGRES_USER:-automl_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-automl_db}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      GROQ_API_KEY: ${GROQ_API_KEY:?Set GROQ_API_KEY in .env}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env}
+      GIT_PYTHON_REFRESH: quiet
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - mlflow_data:/mlflow
     depends_on:
       postgres:
         condition: service_healthy
       mlflow:
         condition: service_started
+    restart: unless-stopped
     networks:
       - automl-network
-    restart: on-failure
-    command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        VITE_API_URL: /
     container_name: automl-frontend
     ports:
       - "5173:80"
     depends_on:
       - automl-api
+    restart: unless-stopped
     networks:
       - automl-network
-    environment:
-      - VITE_API_URL=${VITE_API_URL:-http://localhost:8000}
 
 volumes:
   postgres_data:
